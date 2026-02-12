@@ -1,20 +1,27 @@
 import os
-import die
-import pefile
 import hashlib
 import datetime
 import math
 import subprocess
 import json
+import pefile
+# die-python requires system-level dependencies (libglib) which may not be available
+# Import die conditionally and provide fallback
+try:
+    import die
+    HAS_DIE = True
+except ImportError:
+    HAS_DIE = False
 import yara
 from mcp.server.fastmcp import FastMCP
 import argparse
 from urllib.parse import urlparse
 
-FLOSS_EXE_PATH="C:\\Tools\\FLOSS\\floss.exe"
-UPX_EXE_PATH="C:\\Tools\\upx\\upx-5.1.0-win64\\upx.exe"
-CAPA_EXE_PATH="C:\\Tools\\capa\\capa.exe"
-YARA_RULE_PATH="C:\\Tools\\yara-forge\\"
+# Try to get external tool paths from environment, otherwise set to empty strings
+FLOSS_EXE_PATH = os.environ.get("FLOSS_EXE_PATH", "")
+UPX_EXE_PATH = os.environ.get("UPX_EXE_PATH", "")
+CAPA_EXE_PATH = os.environ.get("CAPA_EXE_PATH", "")
+YARA_RULE_PATH = os.environ.get("YARA_RULE_PATH", "")
 
 mcp = FastMCP("TriageMCP", log_level="ERROR")
 
@@ -252,6 +259,8 @@ def run_die(file_path: str) -> dict:
     Returns:
         JSON info about the PE.
     """
+    if not HAS_DIE:
+        return {"error": "die-python module not available (requires system-level dependencies)"}
     return die.scan_file(file_path, die.ScanFlags.VERBOSE_FLAG | die.ScanFlags.DEEP_SCAN | die.ScanFlags.HEURISTIC_SCAN | die.ScanFlags.RECURSIVE_SCAN | die.ScanFlags.RESULT_AS_JSON, str(die.database_path/'db'))
 
 @mcp.tool("run_yara-scan")
@@ -265,6 +274,9 @@ def run_yara_scan(file_path: str) -> dict:
     Returns:
         A dictionary with YARA matches.
     """
+    if not YARA_RULE_PATH or not os.path.exists(YARA_RULE_PATH):
+        return {"error": "YARA_RULE_PATH not set or directory not found"}
+    
     rules = {}
     for root, _, files in os.walk(YARA_RULE_PATH):
         for file in files:
@@ -272,6 +284,9 @@ def run_yara_scan(file_path: str) -> dict:
                 rule_path = os.path.join(root, file)
                 rules[file] = rule_path
 
+    if not rules:
+        return {"error": "No YARA rules found"}
+    
     compiled_rules = yara.compile(filepaths=rules)
     matches = compiled_rules.match(file_path)
     result = {}
@@ -294,18 +309,17 @@ def run_capa_scan(file_path: str) -> dict:
     Returns:
         A dictionary with information about the PEs capabilities.
     """
+    if not CAPA_EXE_PATH or not os.path.isfile(CAPA_EXE_PATH):
+        return {"error": "CAPA_EXE_PATH not set or file not found"}
     try:
-        if os.path.isfile(CAPA_EXE_PATH):
-            output = subprocess.check_output(
-                [CAPA_EXE_PATH, "-q", file_path],
-                stderr=subprocess.DEVNULL,
-                encoding='utf-8',
-                errors='replace',
-                universal_newlines=True
-            )
-            return output
-        else:
-            return {"error": "capa.exe not found"}
+        output = subprocess.check_output(
+            [CAPA_EXE_PATH, "-q", file_path],
+            stderr=subprocess.DEVNULL,
+            encoding='utf-8',
+            errors='replace',
+            universal_newlines=True
+        )
+        return output
     except subprocess.CalledProcessError:
         return {"error": "capa execution failed"}
     except json.JSONDecodeError:
@@ -322,16 +336,15 @@ def run_floss(file_path: str) -> dict:
     Returns:
         A list of strings.
     """
+    if not FLOSS_EXE_PATH or not os.path.isfile(FLOSS_EXE_PATH):
+        return {"error": "FLOSS_EXE_PATH not set or file not found"}
     try:
-        if os.path.isfile(FLOSS_EXE_PATH):
-            output = subprocess.check_output(
-                [FLOSS_EXE_PATH, file_path],
-                stderr=subprocess.DEVNULL,
-                universal_newlines=True
-            )
-            return output
-        else:
-            return {"error": "floss.exe not found"}
+        output = subprocess.check_output(
+            [FLOSS_EXE_PATH, file_path],
+            stderr=subprocess.DEVNULL,
+            universal_newlines=True
+        )
+        return output
     except subprocess.CalledProcessError:
         return {"error": "floss execution failed"}
     except json.JSONDecodeError:
@@ -351,6 +364,9 @@ def upx_unpack(file_path: str) -> dict:
     Returns:
         A dictionary with the result whether the unpacking was successful and if yes, the filepath of the unpacked PE.
     """
+    if not UPX_EXE_PATH or not os.path.isfile(UPX_EXE_PATH):
+        return {"error": "UPX_EXE_PATH not set or file not found"}
+    
     unpacked_path = file_path + ".unpacked"
     try:
         # Copy original to new path to avoid overwriting
@@ -375,7 +391,7 @@ def upx_unpack(file_path: str) -> dict:
             "unpacked_file": None
         }
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description="MCP server for static PE analysis.")
     parser.add_argument("--transport", type=str, default="stdio", help="MCP transport protocol to use (stdio or http://127.0.0.1:8744)")
     args = parser.parse_args()
@@ -394,3 +410,6 @@ if __name__ == "__main__":
             mcp.run(transport="sse")
     except KeyboardInterrupt:
         pass
+
+if __name__ == "__main__":
+    main()
